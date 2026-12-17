@@ -1,0 +1,315 @@
+Project cuunhanh {
+  database_type: 'PostgreSQL'
+  Note: 'CứuNhanh - chợ dịch vụ khẩn cấp. Postgres 16 + PostGIS.'
+}
+
+Enum user_role {
+  customer
+  provider
+  admin
+}
+
+Enum user_status {
+  active
+  banned
+}
+
+Enum verification_status {
+  pending
+  verified
+  rejected
+}
+
+Enum listing_status {
+  draft
+  active
+  paused
+}
+
+Enum request_status {
+  open
+  matched
+  in_progress
+  done
+  cancelled
+  expired
+}
+
+Enum offer_status {
+  pending
+  accepted
+  rejected
+  withdrawn
+}
+
+Enum ledger_type {
+  topup
+  unlock_contact
+  refund
+  adjustment
+}
+
+TableGroup nguoi_dung [color: #3498DB] {
+  users
+  provider_profiles
+}
+
+TableGroup dich_vu [color: #27AE60] {
+  categories
+  listings
+  listing_images
+  service_areas
+}
+
+TableGroup yeu_cau_gap [color: #E67E22] {
+  requests
+  offers
+  contact_unlocks
+}
+
+TableGroup tien [color: #8E44AD] {
+  wallets
+  ledger_entries
+}
+
+TableGroup chat_danh_gia [color: #C0392B] {
+  conversations
+  messages
+  reviews
+}
+
+Table users {
+  id uuid [pk, default: `gen_random_uuid()`]
+  phone varchar(15) [not null, unique]
+  full_name varchar(100)
+  avatar_key text
+  role user_role [not null, default: 'customer']
+  status user_status [not null, default: 'active']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+}
+
+Table provider_profiles {
+  id uuid [pk, default: `gen_random_uuid()`]
+  user_id uuid [not null, unique]
+  display_name varchar(100) [not null]
+  bio text
+  verification_status verification_status [not null, default: 'pending']
+  is_on_duty boolean [not null, default: false]
+  location "geography(Point,4326)"
+  last_seen_at timestamptz
+  rating_avg "numeric(3,2)" [not null, default: 0, note: 'Cố ý denormalize từ reviews']
+  rating_count int [not null, default: 0, note: 'Cố ý denormalize từ reviews']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    location [type: gist, name: 'idx_provider_location_on_duty', note: 'partial: verified AND is_on_duty']
+  }
+}
+
+Table categories {
+  id uuid [pk, default: `gen_random_uuid()`]
+  parent_id uuid
+  name varchar(100) [not null]
+  slug varchar(100) [not null, unique]
+  attribute_schema jsonb [not null, default: '{}']
+  sort_order int [not null, default: 0]
+  is_active boolean [not null, default: true]
+
+  indexes {
+    parent_id
+  }
+}
+
+Table listings {
+  id uuid [pk, default: `gen_random_uuid()`]
+  provider_id uuid [not null]
+  category_id uuid [not null]
+  title varchar(150) [not null]
+  description text [not null, default: '']
+  price_min bigint [not null]
+  price_max bigint [not null]
+  callout_fee bigint [not null, default: 0]
+  attributes jsonb [not null, default: '{}']
+  status listing_status [not null, default: 'draft']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    provider_id
+    (category_id, created_at, id) [name: 'idx_listings_category_active', note: "partial: status = 'active'"]
+  }
+}
+
+Table listing_images {
+  id uuid [pk, default: `gen_random_uuid()`]
+  listing_id uuid [not null]
+  object_key text [not null]
+  sort_order int [not null, default: 0]
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (listing_id, sort_order) [unique]
+  }
+}
+
+Table service_areas {
+  id uuid [pk, default: `gen_random_uuid()`]
+  provider_id uuid [not null]
+  label varchar(100) [not null]
+  center "geography(Point,4326)" [not null]
+  radius_m int [not null]
+
+  indexes {
+    provider_id
+    center [type: gist]
+  }
+}
+
+Table requests {
+  id uuid [pk, default: `gen_random_uuid()`]
+  customer_id uuid [not null]
+  category_id uuid [not null]
+  title varchar(150) [not null]
+  description text [not null, default: '']
+  location "geography(Point,4326)" [not null]
+  address_text varchar(255)
+  search_radius_m int [not null, default: 5000]
+  status request_status [not null, default: 'open']
+  accepted_offer_id uuid
+  expires_at timestamptz [not null]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    location [type: gist, name: 'idx_requests_open_location', note: "partial: status = 'open'"]
+    (customer_id, created_at)
+    expires_at [name: 'idx_requests_open_expires', note: "partial: status = 'open'"]
+  }
+}
+
+Table offers {
+  id uuid [pk, default: `gen_random_uuid()`]
+  request_id uuid [not null]
+  provider_id uuid [not null]
+  price bigint [not null]
+  eta_minutes int [not null]
+  message varchar(500)
+  status offer_status [not null, default: 'pending']
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (request_id, provider_id) [unique]
+    (provider_id, created_at)
+    request_id [name: 'uq_offers_one_accepted_per_request', note: "UNIQUE partial: status = 'accepted'"]
+  }
+}
+
+Table contact_unlocks {
+  id uuid [pk, default: `gen_random_uuid()`]
+  provider_id uuid [not null]
+  request_id uuid [not null]
+  ledger_entry_id uuid [not null, unique]
+  credits_spent bigint [not null]
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (provider_id, request_id) [unique]
+  }
+}
+
+Table wallets {
+  id uuid [pk, default: `gen_random_uuid()`]
+  user_id uuid [not null, unique]
+  balance bigint [not null, default: 0, note: 'Cố ý denormalize = tổng ledger_entries.amount, CHECK >= 0']
+  updated_at timestamptz [not null, default: `now()`]
+}
+
+Table ledger_entries {
+  id uuid [pk, default: `gen_random_uuid()`]
+  wallet_id uuid [not null]
+  type ledger_type [not null]
+  amount bigint [not null, note: 'dương = cộng, âm = trừ']
+  balance_after bigint [not null]
+  reference_type varchar(50)
+  reference_id uuid
+  idempotency_key varchar(100) [unique]
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (wallet_id, created_at)
+  }
+}
+
+Table conversations {
+  id uuid [pk, default: `gen_random_uuid()`]
+  customer_id uuid [not null]
+  provider_id uuid [not null]
+  request_id uuid
+  listing_id uuid
+  last_message_at timestamptz [note: 'Cố ý denormalize từ messages']
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (customer_id, provider_id, request_id, listing_id) [unique, note: 'NULLS NOT DISTINCT']
+    (customer_id, last_message_at)
+    (provider_id, last_message_at)
+  }
+}
+
+Table messages {
+  id bigint [pk, increment]
+  conversation_id uuid [not null]
+  sender_id uuid [not null]
+  body text [not null]
+  read_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (conversation_id, id)
+  }
+}
+
+Table reviews {
+  id uuid [pk, default: `gen_random_uuid()`]
+  request_id uuid [not null, unique]
+  provider_id uuid [not null]
+  customer_id uuid [not null]
+  rating smallint [not null, note: '1-5']
+  comment text
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (provider_id, created_at)
+  }
+}
+
+// 1-1
+Ref: provider_profiles.user_id - users.id
+Ref: wallets.user_id - users.id
+Ref: reviews.request_id - requests.id
+Ref: contact_unlocks.ledger_entry_id - ledger_entries.id
+
+// n-1
+Ref: categories.parent_id > categories.id
+Ref: listings.provider_id > provider_profiles.id [delete: cascade]
+Ref: listings.category_id > categories.id
+Ref: listing_images.listing_id > listings.id [delete: cascade]
+Ref: service_areas.provider_id > provider_profiles.id [delete: cascade]
+Ref: requests.customer_id > users.id
+Ref: requests.category_id > categories.id
+Ref: requests.accepted_offer_id > offers.id [delete: set null]
+Ref: offers.request_id > requests.id [delete: cascade]
+Ref: offers.provider_id > provider_profiles.id
+Ref: contact_unlocks.provider_id > provider_profiles.id
+Ref: contact_unlocks.request_id > requests.id [delete: cascade]
+Ref: ledger_entries.wallet_id > wallets.id
+Ref: conversations.customer_id > users.id
+Ref: conversations.provider_id > provider_profiles.id
+Ref: conversations.request_id > requests.id [delete: set null]
+Ref: conversations.listing_id > listings.id [delete: set null]
+Ref: messages.conversation_id > conversations.id [delete: cascade]
+Ref: messages.sender_id > users.id
+Ref: reviews.provider_id > provider_profiles.id
+Ref: reviews.customer_id > users.id
